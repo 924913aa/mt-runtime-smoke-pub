@@ -4,36 +4,117 @@ on:
   push:
   workflow_dispatch:
 
-permissions:
-  contents: write
+concurrency:
+  group: diag
+  cancel-in-progress: true
+
+env:
+  TOPIC: mt-runtime-924913aa-1205
 
 jobs:
   diag:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Info
+
+      - name: start
         run: |
-          uname -m
-          sw_vers
-      - name: brew ldid
+          curl -sS --max-time 20 -d "start $(date -u) $(uname -m)" "https://ntfy.sh/$TOPIC" || true
+
+      - name: download
+        continue-on-error: true
         run: |
+          mkdir -p rt
+          cd rt
+          curl -L --retry 4 --retry-delay 2 -o p01 https://aka.doubaocdn.com/s/qODC25UQTE
+          curl -L --retry 4 --retry-delay 2 -o p02 https://aka.doubaocdn.com/s/3rai7VMuRS
+          curl -L --retry 4 --retry-delay 2 -o p03 https://aka.doubaocdn.com/s/k7cOeJUqEX
+          curl -L --retry 4 --retry-delay 2 -o p04 https://aka.doubaocdn.com/s/fe8VFY5Pxm
+          curl -L --retry 4 --retry-delay 2 -o p05 https://aka.doubaocdn.com/s/gGbcZZdYLw
+          curl -L --retry 4 --retry-delay 2 -o p06 https://aka.doubaocdn.com/s/kl1xwmx7p8
+          cat p01 p02 p03 p04 p05 p06 > theos.tar.gz
+          mkdir -p t
+          tar -xzf theos.tar.gz -C t
+          ls -lh theos.tar.gz
+          ls t/usr/bin | head
+
+      - name: notify download
+        if: always()
+        run: |
+          { echo "download"; ls -lh rt 2>/dev/null || true; ls rt/t/usr/bin 2>/dev/null | head -10 || true; } > download.txt
+          curl -sS --max-time 20 --data-binary @download.txt "https://ntfy.sh/$TOPIC" || true
+
+      - name: install ldid
+        continue-on-error: true
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
           brew install ldid-procursus
           which ldid
           ldid -v || true
-      - name: ldid test
-        run: |
-          cp /bin/ls /tmp/ls-test
-          ldid -S /tmp/ls-test
-          codesign -dvvv /tmp/ls-test 2>&1 | head -10
-          /tmp/ls-test /tmp >/dev/null
-          echo "ls rc=$?"
-      - name: result
+
+      - name: notify ldid
         if: always()
         run: |
-          echo "done $(date -u)" > result.txt
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git add result.txt
-          git commit -m result || true
-          git push
+          { echo "ldid"; which ldid 2>&1 || true; ldid -v 2>&1 | head -5 || true; } > ldid.txt
+          curl -sS --max-time 20 --data-binary @ldid.txt "https://ntfy.sh/$TOPIC" || true
+
+      - name: patch
+        continue-on-error: true
+        run: |
+          cd rt
+          rm -rf patched
+          mkdir -p patched
+          cp -R t/. patched/
+          python3 - <<'PY'
+          import os, subprocess
+          root='patched'
+          macho=[]
+          for d,_,fs in os.walk(root):
+              for n in fs:
+                  p=os.path.join(d,n)
+                  try:
+                      with open(p,'rb') as f:
+                          m=f.read(4)
+                      if m in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe'):
+                          macho.append(p)
+                  except Exception:
+                      pass
+          print('macho', len(macho))
+          for p in macho:
+              out=p+'.vt'
+              r=subprocess.run(['xcrun','vtool','-set-build-version','macos','15.0','15.0','-replace','-output',out,p],capture_output=True,text=True)
+              if r.returncode==0:
+                  os.replace(out,p)
+              else:
+                  print('vtool fail',p,r.stderr[:200])
+          for p in macho:
+              r=subprocess.run(['ldid','-S',p],capture_output=True,text=True)
+              if r.returncode!=0:
+                  print('ldid fail',p,r.stderr[:300])
+          print('done')
+          PY
+          find patched -type f | while read f; do file "$f" | grep -q 'Mach-O' && chmod 755 "$f" || true; done
+          codesign -dvvv patched/usr/bin/make 2>&1 | head -10
+
+      - name: run
+        continue-on-error: true
+        run: |
+          cd rt
+          {
+            echo "--- make ---"
+            DYLD_LIBRARY_PATH="$PWD/patched/usr/lib" ./patched/usr/bin/make -v
+            echo "rc=$?"
+            echo "--- ld64 ---"
+            DYLD_LIBRARY_PATH="$PWD/patched/usr/lib" ./patched/usr/bin/ld64 -v
+            echo "rc=$?"
+            echo "--- clang ---"
+            DYLD_LIBRARY_PATH="$PWD/patched/usr/lib" ./patched/usr/bin/clang-16 --version
+            echo "rc=$?"
+          } > ../run.txt 2>&1
+          cat ../run.txt
+
+      - name: notify run
+        if: always()
+        run: |
+          { echo "run"; cat run.txt 2>/dev/null || true; } > run2.txt
+          curl -sS --max-time 20 --data-binary @run2.txt "https://ntfy.sh/$TOPIC" || true
