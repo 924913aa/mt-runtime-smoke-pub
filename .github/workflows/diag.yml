@@ -18,7 +18,7 @@ jobs:
           sw_vers
       - name: brew ldid
         run: |
-          brew install ldid
+          brew install ldid-procursus
           which ldid
           ldid -v || true
       - name: ldid test
