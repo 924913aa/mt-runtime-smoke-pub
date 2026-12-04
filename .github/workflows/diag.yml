@@ -1,0 +1,39 @@
+name: diag
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Info
+        run: |
+          uname -m
+          sw_vers
+      - name: brew ldid
+        run: |
+          brew install ldid
+          which ldid
+          ldid -v || true
+      - name: ldid test
+        run: |
+          cp /bin/ls /tmp/ls-test
+          ldid -S /tmp/ls-test
+          codesign -dvvv /tmp/ls-test 2>&1 | head -10
+          /tmp/ls-test /tmp >/dev/null
+          echo "ls rc=$?"
+      - name: result
+        if: always()
+        run: |
+          echo "done $(date -u)" > result.txt
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add result.txt
+          git commit -m result || true
+          git push
